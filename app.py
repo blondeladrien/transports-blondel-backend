@@ -2049,6 +2049,19 @@ def enregistrer_dsn():
     return jsonify({'ok': True})
 
 
+@app.route('/api/gestion/dsn/<mois>', methods=['DELETE'])
+@authentification_requise(['moderateur'])
+def supprimer_dsn(mois):
+    """Supprime la DSN d'un mois (saisie par erreur sur un mauvais mois, par exemple)."""
+    if len(mois) != 7:
+        return jsonify({'erreur': 'Le mois (YYYY-MM) est requis'}), 400
+    conn = get_connection()
+    conn.execute('DELETE FROM dsn_mensuelles WHERE mois = ?', (mois,))
+    conn.commit()
+    conn.close()
+    return '', 204
+
+
 @app.route('/api/gestion/compte-resultat', methods=['GET'])
 @authentification_requise(['moderateur', 'comptable'])
 def compte_de_resultat():
@@ -2234,6 +2247,24 @@ def restaurer_toute_la_base():
         return jsonify({'erreur': str(erreur)}), 400
     except Exception as erreur:
         return jsonify({'erreur': f'Restauration impossible : {erreur}'}), 500
+    return jsonify({'ok': True})
+
+
+@app.route('/api/sauvegardes/importer', methods=['POST'])
+@authentification_requise(['moderateur'])
+def importer_sauvegarde():
+    """Importe un fichier .db (sauvegarde téléchargée) : il remplace toute la base actuelle."""
+    if request.args.get('confirmation') != 'IMPORTER':
+        return jsonify({'erreur': 'Confirmation manquante'}), 400
+    if (request.content_length or 0) > 200 * 1024 * 1024:
+        return jsonify({'erreur': 'Fichier trop volumineux'}), 413
+    try:
+        sauvegardes.importer_base(request.get_data())
+        init_db()  # met à niveau une sauvegarde plus ancienne
+    except ValueError as erreur:
+        return jsonify({'erreur': str(erreur)}), 400
+    except Exception as erreur:
+        return jsonify({'erreur': f'Importation impossible : {erreur}'}), 500
     return jsonify({'ok': True})
 
 
