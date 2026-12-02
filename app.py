@@ -2062,6 +2062,93 @@ def supprimer_dsn(mois):
     return '', 204
 
 
+# ============================================================
+# GESTION : TAXE À L'ESSIEU (fiche par véhicule et par année, pour le comptable)
+# ============================================================
+CHAMPS_ESSIEU = ['date_premiere_circulation', 'date_premiere_immat_france', 'mode_utilisation', 'nb_essieux', 'ptac_tonnes',
+                 'suspension_pneumatique', 'date_debut', 'date_fin', 'exonere', 'motif_exoneration', 'note']
+CARACTERISTIQUES_ESSIEU = ['date_premiere_circulation', 'date_premiere_immat_france', 'mode_utilisation', 'nb_essieux', 'ptac_tonnes', 'suspension_pneumatique']
+
+
+@app.route('/api/gestion/taxe-essieu', methods=['GET'])
+@authentification_requise(['moderateur', 'comptable'])
+def liste_taxe_essieu():
+    """Tous les véhicules (tracteurs + remorques) avec leur fiche de l'année. Si l'année n'a pas encore de fiche,
+    les caractéristiques fixes (dates, essieux, PTAC, suspension) sont reprises de la dernière année renseignée."""
+    annee = request.args.get('annee') or aujourdhui_fr()[:4]
+    try:
+        annee = int(annee)
+    except ValueError:
+        return jsonify({'erreur': 'Année invalide'}), 400
+    conn = get_connection()
+    vehicules = [('tracteur', r['id'], r['immatriculation'], r['modele']) for r in conn.execute('SELECT id, immatriculation, modele FROM tracteurs ORDER BY immatriculation')]
+    vehicules += [('remorque', r['id'], r['immatriculation'], r['type']) for r in conn.execute('SELECT id, immatriculation, type FROM remorques ORDER BY immatriculation')]
+    resultat = []
+    for vtype, vid, immat, libelle in vehicules:
+        fiche = conn.execute('SELECT * FROM taxe_essieu_vehicules WHERE annee = ? AND vehicule_type = ? AND vehicule_id = ?', (annee, vtype, vid)).fetchone()
+        ligne = {'vehicule_type': vtype, 'vehicule_id': vid, 'immatriculation': immat, 'libelle': libelle, 'herite': False}
+        if fiche:
+            ligne.update({c: fiche[c] for c in CHAMPS_ESSIEU})
+        else:
+            ancienne = conn.execute('SELECT * FROM taxe_essieu_vehicules WHERE annee < ? AND vehicule_type = ? AND vehicule_id = ? ORDER BY annee DESC LIMIT 1', (annee, vtype, vid)).fetchone()
+            ligne.update({c: None for c in CHAMPS_ESSIEU})
+            ligne['exonere'] = 0
+            if ancienne:
+                ligne.update({c: ancienne[c] for c in CARACTERISTIQUES_ESSIEU})
+                ligne['herite'] = True
+        resultat.append(ligne)
+    conn.close()
+    return jsonify({'annee': annee, 'vehicules': resultat})
+
+
+@app.route('/api/gestion/taxe-essieu', methods=['PUT'])
+@authentification_requise(['moderateur'])
+def enregistrer_taxe_essieu():
+    d = request.get_json(force=True) or {}
+    try:
+        annee = int(d.get('annee'))
+        vid = int(d.get('vehicule_id'))
+        vtype = d.get('vehicule_type')
+        if vtype not in ('tracteur', 'remorque') or not 2000 <= annee <= 2100:
+            raise ValueError
+
+        def nombre(cle, mini, maxi, entier=False):
+            v = d.get(cle)
+            if v is None or v == '':
+                return None
+            v = int(v) if entier else round(float(v), 2)
+            if not mini <= v <= maxi:
+                raise ValueError
+            return v
+
+        def lire_date(cle):
+            v = d.get(cle)
+            if not v:
+                return None
+            datetime.strptime(v, '%Y-%m-%d')
+            return v
+
+        suspension = d.get('suspension_pneumatique')
+        suspension = None if suspension is None or suspension == '' else (1 if int(suspension) else 0)
+        valeurs = [lire_date('date_premiere_circulation'), lire_date('date_premiere_immat_france'), (d.get('mode_utilisation') or None),
+                   nombre('nb_essieux', 1, 9, True), nombre('ptac_tonnes', 0, 80), suspension, lire_date('date_debut'), lire_date('date_fin'),
+                   1 if d.get('exonere') else 0, (d.get('motif_exoneration') or '').strip() or None, (d.get('note') or '').strip() or None]
+    except (TypeError, ValueError):
+        return jsonify({'erreur': 'Valeur invalide (vérifiez les dates, le nombre d\'essieux et le PTAC)'}), 400
+    conn = get_connection()
+    existe = conn.execute('SELECT 1 FROM tracteurs WHERE id = ?' if vtype == 'tracteur' else 'SELECT 1 FROM remorques WHERE id = ?', (vid,)).fetchone()
+    if not existe:
+        conn.close()
+        return jsonify({'erreur': 'Véhicule introuvable'}), 404
+    conn.execute(
+        f"INSERT INTO taxe_essieu_vehicules (annee, vehicule_type, vehicule_id, {', '.join(CHAMPS_ESSIEU)}) VALUES (?, ?, ?, {', '.join('?' * len(CHAMPS_ESSIEU))}) "
+        f"ON CONFLICT(annee, vehicule_type, vehicule_id) DO UPDATE SET {', '.join(c + ' = excluded.' + c for c in CHAMPS_ESSIEU)}",
+        [annee, vtype, vid] + valeurs)
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
 @app.route('/api/gestion/compte-resultat', methods=['GET'])
 @authentification_requise(['moderateur', 'comptable'])
 def compte_de_resultat():
