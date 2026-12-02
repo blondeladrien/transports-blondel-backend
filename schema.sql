@@ -254,3 +254,23 @@ CREATE TABLE IF NOT EXISTS acces_comptable (
     version INTEGER NOT NULL DEFAULT 1,
     cree_le TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- --- Gestion : fiche « taxe à l'essieu » (taxe annuelle sur les véhicules lourds), par véhicule et par année ---
+CREATE TABLE IF NOT EXISTS taxe_essieu_vehicules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    annee INTEGER NOT NULL,
+    vehicule_type TEXT NOT NULL CHECK(vehicule_type IN ('tracteur', 'remorque')),
+    vehicule_id INTEGER NOT NULL,
+    date_premiere_circulation TEXT,
+    date_premiere_immat_france TEXT,
+    mode_utilisation TEXT,
+    nb_essieux INTEGER,
+    ptac_tonnes REAL,
+    suspension_pneumatique INTEGER,
+    date_debut TEXT,
+    date_fin TEXT,
+    exonere INTEGER NOT NULL DEFAULT 0,
+    motif_exoneration TEXT,
+    note TEXT,
+    UNIQUE(annee, vehicule_type, vehicule_id)
+);
