@@ -2125,7 +2125,8 @@ def enregistrer_taxe_essieu():
             v = d.get(cle)
             if not v:
                 return None
-            datetime.strptime(v, '%Y-%m-%d')
+            if not 1950 <= datetime.strptime(v, '%Y-%m-%d').year <= 2100:
+                raise ValueError   # évite les fautes de frappe du type 0202
             return v
 
         suspension = d.get('suspension_pneumatique')
