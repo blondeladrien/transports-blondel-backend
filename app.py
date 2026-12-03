@@ -873,8 +873,12 @@ def declarer_km_arrivee():
     )
 
     conn.commit()
+    # On renvoie ce qui est RÉELLEMENT enregistré : l'application du chauffeur s'en sert comme preuve,
+    # au lieu de comparer avec le kilométrage du véhicule (qui peut légitimement être différent).
+    enregistre = conn.execute('SELECT km_arrivee FROM declarations_journee WHERE chauffeur_id = ? AND date_jour = ?',
+                              (chauffeur['id'], aujourdhui)).fetchone()
     conn.close()
-    return jsonify({'ok': True})
+    return jsonify({'ok': True, 'date': aujourdhui, 'km_arrivee': enregistre['km_arrivee'] if enregistre else None})
 
 
 # ============================================================
