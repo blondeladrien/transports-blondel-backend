@@ -274,3 +274,21 @@ CREATE TABLE IF NOT EXISTS taxe_essieu_vehicules (
     note TEXT,
     UNIQUE(annee, vehicule_type, vehicule_id)
 );
+
+-- --- Vacances des chauffeurs : une période + un enregistrement par jour compté ---
+CREATE TABLE IF NOT EXISTS vacances_chauffeurs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chauffeur_id INTEGER NOT NULL REFERENCES chauffeurs(id) ON DELETE CASCADE,
+    date_debut TEXT NOT NULL,
+    date_fin TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'ouvres',
+    note TEXT,
+    cree_le TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS vacances_jours (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    vacances_id INTEGER NOT NULL REFERENCES vacances_chauffeurs(id) ON DELETE CASCADE,
+    chauffeur_id INTEGER NOT NULL REFERENCES chauffeurs(id) ON DELETE CASCADE,
+    date_jour TEXT NOT NULL,
+    UNIQUE(chauffeur_id, date_jour)
+);
