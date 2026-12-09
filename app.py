@@ -1,5 +1,5 @@
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from flask import Flask, request, jsonify, g, send_file
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -947,6 +947,104 @@ def declarer_indemnites():
     conn.commit()
     conn.close()
     return jsonify({'ok': True})
+
+
+# ============================================================
+# VACANCES DES CHAUFFEURS (saisies par le modérateur, visibles par le chauffeur concerné)
+# ============================================================
+MODES_VACANCES = {'tous': 'Tous les jours', 'ouvres': 'Lundi au vendredi', 'ouvrables': 'Lundi au samedi'}
+
+
+def _jours_de_vacances(debut, fin, mode):
+    """Dates (ISO) comptées dans la période, selon le mode : tous les jours, lundi-vendredi ou lundi-samedi."""
+    jours = []
+    jour = debut
+    while jour <= fin:
+        if mode == 'tous' or (mode == 'ouvres' and jour.weekday() < 5) or (mode == 'ouvrables' and jour.weekday() < 6):
+            jours.append(jour.isoformat())
+        jour += timedelta(days=1)
+    return jours
+
+
+@app.route('/api/vacances', methods=['GET'])
+@authentification_requise(['moderateur', 'chauffeur'])
+def liste_vacances():
+    """Périodes de vacances avec leurs jours comptés. Un chauffeur ne voit que les siennes.
+    Filtres : chauffeur_id (modérateur), annee (YYYY), mois (YYYY-MM)."""
+    conn = get_connection()
+    requete = 'SELECT v.*, c.nom_complet AS chauffeur_nom FROM vacances_chauffeurs v JOIN chauffeurs c ON c.id = v.chauffeur_id WHERE 1=1'
+    params = []
+    if g.user['role'] == 'chauffeur':
+        chauffeur = _chauffeur_id_du_token()
+        requete += ' AND v.chauffeur_id = ?'
+        params.append(chauffeur['id'] if chauffeur else 0)
+    elif request.args.get('chauffeur_id'):
+        requete += ' AND v.chauffeur_id = ?'
+        params.append(request.args.get('chauffeur_id'))
+    annee, mois = request.args.get('annee'), request.args.get('mois')
+    prefixe = mois or annee
+    if prefixe:
+        requete += ' AND EXISTS (SELECT 1 FROM vacances_jours j WHERE j.vacances_id = v.id AND j.date_jour LIKE ?)'
+        params.append(f'{prefixe}%')
+    requete += ' ORDER BY v.date_debut DESC'
+    periodes = conn.execute(requete, params).fetchall()
+    resultat = []
+    for p in periodes:
+        d = dict(p)
+        d['jours'] = [r['date_jour'] for r in conn.execute('SELECT date_jour FROM vacances_jours WHERE vacances_id = ? ORDER BY date_jour', (p['id'],))]
+        resultat.append(d)
+    conn.close()
+    return jsonify(resultat)
+
+
+@app.route('/api/vacances', methods=['POST'])
+@authentification_requise(['moderateur'])
+def ajouter_vacances():
+    d = request.get_json(force=True) or {}
+    try:
+        chauffeur_id = int(d.get('chauffeur_id'))
+        debut = datetime.strptime(d.get('date_debut') or '', '%Y-%m-%d').date()
+        fin = datetime.strptime(d.get('date_fin') or '', '%Y-%m-%d').date()
+    except (TypeError, ValueError):
+        return jsonify({'erreur': 'Chauffeur et dates (début et fin) requis'}), 400
+    mode = d.get('mode') or 'ouvres'
+    if mode not in MODES_VACANCES:
+        return jsonify({'erreur': 'Mode de comptage invalide'}), 400
+    if fin < debut:
+        return jsonify({'erreur': 'La date de fin est avant la date de début'}), 400
+    if (fin - debut).days > 366 or not 2000 <= debut.year <= 2100:
+        return jsonify({'erreur': 'Période trop longue ou dates invalides'}), 400
+    jours = _jours_de_vacances(debut, fin, mode)
+    if not jours:
+        return jsonify({'erreur': 'Aucun jour à compter sur cette période (week-end exclu ?)'}), 400
+    conn = get_connection()
+    if not conn.execute('SELECT 1 FROM chauffeurs WHERE id = ?', (chauffeur_id,)).fetchone():
+        conn.close()
+        return jsonify({'erreur': 'Chauffeur introuvable'}), 404
+    deja = conn.execute(f"SELECT date_jour FROM vacances_jours WHERE chauffeur_id = ? AND date_jour IN ({','.join('?' * len(jours))}) ORDER BY date_jour",
+                        [chauffeur_id] + jours).fetchall()
+    if deja:
+        conn.close()
+        premier = datetime.strptime(deja[0]['date_jour'], '%Y-%m-%d').strftime('%d/%m/%Y')
+        return jsonify({'erreur': f'Ce chauffeur a déjà des vacances le {premier} (et {len(deja) - 1} autre(s) jour(s) de cette période)' if len(deja) > 1 else f'Ce chauffeur a déjà des vacances le {premier}'}), 409
+    curseur = conn.execute('INSERT INTO vacances_chauffeurs (chauffeur_id, date_debut, date_fin, mode, note) VALUES (?, ?, ?, ?, ?)',
+                           (chauffeur_id, debut.isoformat(), fin.isoformat(), mode, (d.get('note') or '').strip() or None))
+    vid = curseur.lastrowid
+    conn.executemany('INSERT INTO vacances_jours (vacances_id, chauffeur_id, date_jour) VALUES (?, ?, ?)', [(vid, chauffeur_id, j) for j in jours])
+    conn.commit()
+    conn.close()
+    return jsonify({'id': vid, 'jours': len(jours)}), 201
+
+
+@app.route('/api/vacances/<int:vacances_id>', methods=['DELETE'])
+@authentification_requise(['moderateur'])
+def supprimer_vacances(vacances_id):
+    conn = get_connection()
+    conn.execute('DELETE FROM vacances_jours WHERE vacances_id = ?', (vacances_id,))
+    conn.execute('DELETE FROM vacances_chauffeurs WHERE id = ?', (vacances_id,))
+    conn.commit()
+    conn.close()
+    return '', 204
 
 
 @app.route('/api/planning/journee', methods=['PUT'])
