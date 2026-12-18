@@ -293,3 +293,15 @@ CREATE TABLE IF NOT EXISTS vacances_jours (
     date_jour TEXT NOT NULL,
     UNIQUE(chauffeur_id, date_jour)
 );
+
+
+-- --- Lettres de voiture scannées par les chauffeurs (les images sont des fichiers à côté de la base) ---
+CREATE TABLE IF NOT EXISTS lettres_voiture (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chauffeur_id INTEGER NOT NULL REFERENCES chauffeurs(id) ON DELETE CASCADE,
+    date_lettre TEXT NOT NULL,
+    note TEXT,
+    statut TEXT NOT NULL DEFAULT 'nouvelle' CHECK(statut IN ('nouvelle', 'traitee')),
+    nb_pages INTEGER NOT NULL DEFAULT 0,
+    cree_le TEXT NOT NULL DEFAULT (datetime('now'))
+);
