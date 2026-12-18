@@ -29,6 +29,7 @@ def init_db():
     _migrer_montants_facturation(conn)
     _migrer_dsn_montant(conn)
     _migrer_achats_tva(conn)
+    _migrer_plein_paiement(conn)
     conn.close()
 
 
@@ -123,3 +124,11 @@ def seed_admin(identifiant=None, mot_de_passe=None):
         conn.commit()
         print(f"Compte modérateur initial créé : {identifiant} / {mot_de_passe}")
     conn.close()
+
+
+def _migrer_plein_paiement(conn):
+    """Ajoute aux pleins le moyen de paiement ('cb' ou 'leclerc'). Les anciens pleins restent à NULL (non précisé)."""
+    colonnes = {row['name'] for row in conn.execute("PRAGMA table_info(pleins_carburant)").fetchall()}
+    if colonnes and 'moyen_paiement' not in colonnes:
+        conn.execute('ALTER TABLE pleins_carburant ADD COLUMN moyen_paiement TEXT')
+        conn.commit()
