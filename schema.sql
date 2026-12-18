@@ -151,6 +151,7 @@ CREATE TABLE IF NOT EXISTS pleins_carburant (
     kilometrage INTEGER,
     litres REAL,
     prix_total REAL,
+    moyen_paiement TEXT,
     cree_le TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
