@@ -1341,13 +1341,17 @@ def creer_plein():
         c = _chauffeur_id_du_token()
         chauffeur_id = c['id'] if c else None
 
+    moyen = (donnees.get('moyen_paiement') or '').strip().lower() or None
+    if moyen not in (None, 'cb', 'leclerc'):
+        return jsonify({'erreur': "moyen_paiement doit être 'cb' ou 'leclerc'"}), 400
+
     conn = get_connection()
     curseur = conn.execute('''
-        INSERT INTO pleins_carburant (tracteur_id, chauffeur_id, type_carburant, date_plein, kilometrage, litres, prix_total)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO pleins_carburant (tracteur_id, chauffeur_id, type_carburant, date_plein, kilometrage, litres, prix_total, moyen_paiement)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ''', (
         donnees['tracteur_id'], chauffeur_id, donnees.get('type_carburant', 'gazoil'), donnees['date_plein'],
-        donnees.get('kilometrage'), donnees.get('litres'), donnees.get('prix_total')
+        donnees.get('kilometrage'), donnees.get('litres'), donnees.get('prix_total'), moyen
     ))
     conn.commit()
     plein_id = curseur.lastrowid
@@ -1360,10 +1364,15 @@ def creer_plein():
 def modifier_plein(plein_id):
     """Corrige un plein mal renseigné (litrage, kilométrage, prix, date) depuis le dashboard."""
     donnees = request.get_json(force=True) or {}
-    champs_autorises = ['litres', 'kilometrage', 'prix_total', 'date_plein']
+    champs_autorises = ['litres', 'kilometrage', 'prix_total', 'date_plein', 'moyen_paiement']
     a_modifier = {k: v for k, v in donnees.items() if k in champs_autorises}
     if not a_modifier:
         return jsonify({'erreur': 'Aucun champ valide à modifier'}), 400
+    if 'moyen_paiement' in a_modifier:
+        m = (a_modifier['moyen_paiement'] or '').strip().lower() or None
+        if m not in (None, 'cb', 'leclerc'):
+            return jsonify({'erreur': "moyen_paiement doit être 'cb' ou 'leclerc'"}), 400
+        a_modifier['moyen_paiement'] = m
 
     conn = get_connection()
     assignations = ', '.join(f'{champ} = ?' for champ in a_modifier)
