@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from flask import Flask, request, jsonify, g, send_file
 from werkzeug.security import generate_password_hash, check_password_hash
-from database import get_connection, init_db, seed_admin
+from database import get_connection, init_db, seed_admin, DB_PATH
 import sauvegardes
 from auth import generer_token, authentification_requise, verifier_token, serializer
 
@@ -2520,6 +2520,203 @@ def telecharger_sauvegarde(nom):
     if not chemin:
         return jsonify({'erreur': 'Sauvegarde introuvable'}), 404
     return send_file(chemin, as_attachment=True, download_name=nom)
+
+
+# ============================================================
+# LETTRES DE VOITURE (scan par le chauffeur, consultation par le modérateur)
+# ============================================================
+
+DOSSIER_LETTRES = os.path.join(os.path.dirname(DB_PATH), 'lettres_voiture')
+MAX_PAGES_LETTRE = 12
+MAX_OCTETS_LETTRE = 60 * 1024 * 1024
+
+
+def _chemin_page_lettre(lettre_id, numero):
+    return os.path.join(DOSSIER_LETTRES, f'{int(lettre_id)}_{int(numero)}.jpg')
+
+
+def _supprimer_fichiers_lettre(lettre_id, nb_pages):
+    for n in range(1, int(nb_pages or 0) + 12):
+        try:
+            os.remove(_chemin_page_lettre(lettre_id, n))
+        except OSError:
+            pass
+
+
+def _lettre_accessible(conn, lettre_id):
+    """Renvoie la lettre si l'utilisateur connecté a le droit de la voir (modérateur: toutes; chauffeur: les siennes)."""
+    lettre = conn.execute(
+        'SELECT l.*, c.nom_complet AS chauffeur_nom, c.utilisateur_id AS chauffeur_utilisateur FROM lettres_voiture l '
+        'JOIN chauffeurs c ON c.id = l.chauffeur_id WHERE l.id = ?', (lettre_id,)).fetchone()
+    if not lettre:
+        return None
+    if g.user['role'] == 'chauffeur' and lettre['chauffeur_utilisateur'] != g.user['utilisateur_id']:
+        return None
+    return lettre
+
+
+@app.route('/api/lettres-voiture', methods=['POST'])
+@authentification_requise(['chauffeur', 'moderateur'])
+def envoyer_lettre_voiture():
+    """Reçoit les photos (une par page) d'une lettre de voiture, les contrôle, les réduit et les range."""
+    from PIL import Image, ImageOps
+    if request.content_length and request.content_length > MAX_OCTETS_LETTRE:
+        return jsonify({'erreur': 'Envoi trop volumineux : réduisez le nombre de pages.'}), 413
+    fichiers = request.files.getlist('pages')
+    if not fichiers:
+        return jsonify({'erreur': 'Aucune page reçue.'}), 400
+    if len(fichiers) > MAX_PAGES_LETTRE:
+        return jsonify({'erreur': f'{MAX_PAGES_LETTRE} pages maximum par lettre de voiture.'}), 400
+
+    if g.user['role'] == 'chauffeur':
+        c = _chauffeur_id_du_token()
+        if not c:
+            return jsonify({'erreur': 'Aucune fiche chauffeur liée à ce compte.'}), 403
+        chauffeur_id = c['id']
+    else:
+        try:
+            chauffeur_id = int(request.form.get('chauffeur_id', ''))
+        except ValueError:
+            return jsonify({'erreur': 'chauffeur_id requis.'}), 400
+
+    date_lettre = (request.form.get('date_lettre') or '').strip() or aujourdhui_fr()
+    try:
+        date.fromisoformat(date_lettre)
+    except ValueError:
+        return jsonify({'erreur': 'Date invalide.'}), 400
+    note = (request.form.get('note') or '').strip()[:300] or None
+
+    # Contrôle et réduction de chaque image AVANT d'écrire quoi que ce soit
+    images = []
+    for f in fichiers:
+        try:
+            img = Image.open(f.stream)
+            img = ImageOps.exif_transpose(img).convert('RGB')
+            img.thumbnail((2000, 2000))
+            images.append(img)
+        except Exception:
+            return jsonify({'erreur': "Un des fichiers n'est pas une image lisible."}), 400
+
+    conn = get_connection()
+    if not conn.execute('SELECT 1 FROM chauffeurs WHERE id = ?', (chauffeur_id,)).fetchone():
+        conn.close()
+        return jsonify({'erreur': 'Chauffeur introuvable.'}), 404
+    curseur = conn.execute(
+        'INSERT INTO lettres_voiture (chauffeur_id, date_lettre, note, nb_pages) VALUES (?, ?, ?, ?)',
+        (chauffeur_id, date_lettre, note, len(images)))
+    lettre_id = curseur.lastrowid
+    try:
+        os.makedirs(DOSSIER_LETTRES, exist_ok=True)
+        for n, img in enumerate(images, start=1):
+            img.save(_chemin_page_lettre(lettre_id, n), 'JPEG', quality=78, optimize=True)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        _supprimer_fichiers_lettre(lettre_id, len(images))
+        conn.close()
+        return jsonify({'erreur': "Enregistrement impossible sur le serveur (disque plein ?)."}), 500
+    conn.close()
+    return jsonify({'id': lettre_id, 'nb_pages': len(images)}), 201
+
+
+@app.route('/api/lettres-voiture', methods=['GET'])
+@authentification_requise(['chauffeur', 'moderateur'])
+def liste_lettres_voiture():
+    conn = get_connection()
+    requete = ('SELECT l.id, l.chauffeur_id, c.nom_complet AS chauffeur_nom, l.date_lettre, l.note, l.statut, '
+               'l.nb_pages, l.cree_le FROM lettres_voiture l JOIN chauffeurs c ON c.id = l.chauffeur_id WHERE 1=1')
+    params = []
+    if g.user['role'] == 'chauffeur':
+        requete += ' AND c.utilisateur_id = ?'
+        params.append(g.user['utilisateur_id'])
+    else:
+        if request.args.get('chauffeur_id'):
+            requete += ' AND l.chauffeur_id = ?'
+            params.append(request.args['chauffeur_id'])
+        if request.args.get('annee'):
+            requete += " AND strftime('%Y', l.date_lettre) = ?"
+            params.append(request.args['annee'])
+        if request.args.get('mois'):
+            requete += " AND strftime('%Y-%m', l.date_lettre) = ?"
+            params.append(request.args['mois'])
+        if request.args.get('statut') in ('nouvelle', 'traitee'):
+            requete += ' AND l.statut = ?'
+            params.append(request.args['statut'])
+    requete += ' ORDER BY l.date_lettre DESC, l.id DESC LIMIT ' + ('30' if g.user['role'] == 'chauffeur' else '500')
+    lignes = conn.execute(requete, params).fetchall()
+    conn.close()
+    return jsonify([dict(l) for l in lignes])
+
+
+@app.route('/api/lettres-voiture/<int:lettre_id>/page/<int:numero>', methods=['GET'])
+@authentification_requise(['chauffeur', 'moderateur'])
+def page_lettre_voiture(lettre_id, numero):
+    conn = get_connection()
+    lettre = _lettre_accessible(conn, lettre_id)
+    conn.close()
+    chemin = _chemin_page_lettre(lettre_id, numero)
+    if not lettre or numero < 1 or numero > lettre['nb_pages'] or not os.path.exists(chemin):
+        return jsonify({'erreur': 'Page introuvable.'}), 404
+    return send_file(chemin, mimetype='image/jpeg')
+
+
+@app.route('/api/lettres-voiture/<int:lettre_id>/pdf', methods=['GET'])
+@authentification_requise(['moderateur'])
+def pdf_lettre_voiture(lettre_id):
+    """Assemble toutes les pages en un seul PDF prêt à archiver ou à envoyer."""
+    import io
+    from PIL import Image
+    conn = get_connection()
+    lettre = _lettre_accessible(conn, lettre_id)
+    conn.close()
+    if not lettre:
+        return jsonify({'erreur': 'Lettre introuvable.'}), 404
+    pages = []
+    for n in range(1, lettre['nb_pages'] + 1):
+        chemin = _chemin_page_lettre(lettre_id, n)
+        if os.path.exists(chemin):
+            pages.append(Image.open(chemin).convert('RGB'))
+    if not pages:
+        return jsonify({'erreur': 'Les images de cette lettre sont introuvables sur le serveur.'}), 404
+    tampon = io.BytesIO()
+    pages[0].save(tampon, 'PDF', save_all=True, append_images=pages[1:], resolution=150.0)
+    tampon.seek(0)
+    nom = ''.join(ch if ch.isalnum() else '_' for ch in lettre['chauffeur_nom'])
+    return send_file(tampon, mimetype='application/pdf', as_attachment=True,
+                     download_name=f"lettre_de_voiture_{lettre['date_lettre']}_{nom}.pdf")
+
+
+@app.route('/api/lettres-voiture/<int:lettre_id>', methods=['PATCH'])
+@authentification_requise(['moderateur'])
+def modifier_lettre_voiture(lettre_id):
+    donnees = request.get_json(force=True) or {}
+    conn = get_connection()
+    if not conn.execute('SELECT 1 FROM lettres_voiture WHERE id = ?', (lettre_id,)).fetchone():
+        conn.close()
+        return jsonify({'erreur': 'Lettre introuvable.'}), 404
+    if 'statut' in donnees:
+        if donnees['statut'] not in ('nouvelle', 'traitee'):
+            conn.close()
+            return jsonify({'erreur': 'Statut invalide.'}), 400
+        conn.execute('UPDATE lettres_voiture SET statut = ? WHERE id = ?', (donnees['statut'], lettre_id))
+    if 'note' in donnees:
+        conn.execute('UPDATE lettres_voiture SET note = ? WHERE id = ?', ((donnees['note'] or '').strip()[:300] or None, lettre_id))
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/lettres-voiture/<int:lettre_id>', methods=['DELETE'])
+@authentification_requise(['moderateur'])
+def supprimer_lettre_voiture(lettre_id):
+    conn = get_connection()
+    ligne = conn.execute('SELECT nb_pages FROM lettres_voiture WHERE id = ?', (lettre_id,)).fetchone()
+    if ligne:
+        conn.execute('DELETE FROM lettres_voiture WHERE id = ?', (lettre_id,))
+        conn.commit()
+        _supprimer_fichiers_lettre(lettre_id, ligne['nb_pages'])
+    conn.close()
+    return '', 204
 
 
 if __name__ == '__main__':
