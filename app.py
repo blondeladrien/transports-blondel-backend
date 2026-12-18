@@ -2592,7 +2592,7 @@ def envoyer_lettre_voiture():
         try:
             img = Image.open(f.stream)
             img = ImageOps.exif_transpose(img).convert('RGB')
-            img.thumbnail((2000, 2000))
+            img.thumbnail((3600, 3600))
             images.append(img)
         except Exception:
             return jsonify({'erreur': "Un des fichiers n'est pas une image lisible."}), 400
@@ -2608,7 +2608,7 @@ def envoyer_lettre_voiture():
     try:
         os.makedirs(DOSSIER_LETTRES, exist_ok=True)
         for n, img in enumerate(images, start=1):
-            img.save(_chemin_page_lettre(lettre_id, n), 'JPEG', quality=78, optimize=True)
+            img.save(_chemin_page_lettre(lettre_id, n), 'JPEG', quality=88, optimize=True)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -2679,7 +2679,7 @@ def pdf_lettre_voiture(lettre_id):
     if not pages:
         return jsonify({'erreur': 'Les images de cette lettre sont introuvables sur le serveur.'}), 404
     tampon = io.BytesIO()
-    pages[0].save(tampon, 'PDF', save_all=True, append_images=pages[1:], resolution=150.0)
+    pages[0].save(tampon, 'PDF', save_all=True, append_images=pages[1:], resolution=max(72.0, pages[0].width / 8.27))
     tampon.seek(0)
     nom = ''.join(ch if ch.isalnum() else '_' for ch in lettre['chauffeur_nom'])
     return send_file(tampon, mimetype='application/pdf', as_attachment=True,
