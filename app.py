@@ -2574,6 +2574,9 @@ def apercu_lettre_voiture():
         octets, recadree = scan.traiter_photo(fichier.read(), mode, recadrer)
     except Exception:
         return jsonify({'erreur': "Cette photo n'a pas pu être traitée."}), 400
+    finally:
+        import gc
+        gc.collect()      # rend la mémoire tout de suite : le serveur est petit
     reponse = send_file(io.BytesIO(octets), mimetype='image/jpeg')
     reponse.headers['X-Recadree'] = '1' if recadree else '0'
     reponse.headers['Access-Control-Expose-Headers'] = 'X-Recadree'
