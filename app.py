@@ -2555,6 +2555,31 @@ def _lettre_accessible(conn, lettre_id):
     return lettre
 
 
+@app.route('/api/lettres-voiture/apercu', methods=['POST'])
+@authentification_requise(['chauffeur', 'moderateur'])
+def apercu_lettre_voiture():
+    """Scanner : reçoit UNE photo brute, la détoure/redresse/nettoie avec OpenCV et renvoie l'image propre (rien n'est enregistré)."""
+    import io
+    if request.content_length and request.content_length > 25 * 1024 * 1024:
+        return jsonify({'erreur': 'Photo trop volumineuse.'}), 413
+    fichier = request.files.get('photo')
+    if not fichier:
+        return jsonify({'erreur': 'Aucune photo reçue.'}), 400
+    mode = request.form.get('mode', 'couleur')
+    if mode not in ('couleur', 'nb', 'brut'):
+        mode = 'couleur'
+    recadrer = request.form.get('recadrer', '1') != '0'
+    try:
+        import scan
+        octets, recadree = scan.traiter_photo(fichier.read(), mode, recadrer)
+    except Exception:
+        return jsonify({'erreur': "Cette photo n'a pas pu être traitée."}), 400
+    reponse = send_file(io.BytesIO(octets), mimetype='image/jpeg')
+    reponse.headers['X-Recadree'] = '1' if recadree else '0'
+    reponse.headers['Access-Control-Expose-Headers'] = 'X-Recadree'
+    return reponse
+
+
 @app.route('/api/lettres-voiture', methods=['POST'])
 @authentification_requise(['chauffeur', 'moderateur'])
 def envoyer_lettre_voiture():
