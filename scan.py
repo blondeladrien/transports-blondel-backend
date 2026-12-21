@@ -8,9 +8,11 @@ import io
 
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 
-COTE_MAX_ENTREE = 3600      # la photo est réduite à ce côté maximum avant traitement
+cv2.setNumThreads(1)       # un seul fil : moins de mémoire sur le petit serveur
+
+COTE_MAX_ENTREE = 3000      # la photo est réduite à ce côté maximum avant traitement
 COTE_MAX_SORTIE = 3508      # A4 à 300 dpi
 RATIO_A4 = 1.4142
 
@@ -19,13 +21,23 @@ RATIO_A4 = 1.4142
 # Chargement
 # ----------------------------------------------------------------------------------------------
 def _charger(octets):
-    image = Image.open(io.BytesIO(octets))
-    image = ImageOps.exif_transpose(image).convert('RGB')
-    plus_grand = max(image.size)
+    """Décode la photo en BGR (une seule copie en mémoire), applique l'orientation EXIF et réduit si besoin."""
+    orientation = 1
+    try:
+        orientation = Image.open(io.BytesIO(octets)).getexif().get(0x0112, 1)
+    except Exception:
+        pass
+    bgr = cv2.imdecode(np.frombuffer(octets, np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:
+        raise ValueError('image illisible')
+    rotation = {3: cv2.ROTATE_180, 6: cv2.ROTATE_90_CLOCKWISE, 8: cv2.ROTATE_90_COUNTERCLOCKWISE}.get(orientation)
+    if rotation is not None:
+        bgr = cv2.rotate(bgr, rotation)
+    plus_grand = max(bgr.shape[:2])
     if plus_grand > COTE_MAX_ENTREE:
         r = COTE_MAX_ENTREE / plus_grand
-        image = image.resize((round(image.width * r), round(image.height * r)), Image.LANCZOS)
-    return cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+        bgr = cv2.resize(bgr, (round(bgr.shape[1] * r), round(bgr.shape[0] * r)), interpolation=cv2.INTER_AREA)
+    return bgr
 
 
 def _encoder(bgr, qualite=88):
@@ -297,26 +309,31 @@ def _fond(canal_petit, taille):
 
 
 def nettoyer(bgr, mode='couleur'):
+    """Tout en entiers 8 bits (pas de tableaux décimaux géants) : le serveur a peu de mémoire."""
     h, w = bgr.shape[:2]
     echelle = 800.0 / max(h, w)
     petit = cv2.resize(bgr, (max(16, round(w * echelle)), max(16, round(h * echelle))), interpolation=cv2.INTER_AREA)
     taille = max(9, int(max(petit.shape[:2]) * 0.035))          # plus large que les bandeaux imprimés, plus fin que les ombres
+    x = np.arange(256, dtype=np.float32) / 255.0
     if mode == 'nb':
         gris = cv2.cvtColor(petit, cv2.COLOR_BGR2GRAY)
-        fond = cv2.resize(_fond(gris, taille), (w, h), interpolation=cv2.INTER_CUBIC)
-        g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        ratio = g / np.maximum(fond.astype(np.float32), 40.0)
-        t = np.clip((ratio - 0.5) / (0.88 - 0.5), 0, 1) ** 1.6
-        sortie = cv2.cvtColor((t * 255).astype(np.uint8), cv2.COLOR_GRAY2BGR)
+        fond = np.maximum(cv2.resize(_fond(gris, taille), (w, h), interpolation=cv2.INTER_CUBIC), 40)
+        ratio = cv2.divide(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), fond, scale=255)
+        lut = (np.clip((x - 0.5) / (0.88 - 0.5), 0, 1) ** 1.6 * 255).astype(np.uint8)
+        sortie = cv2.cvtColor(cv2.LUT(ratio, lut), cv2.COLOR_GRAY2BGR)
+        del fond, ratio
     else:
-        canaux_petits = cv2.split(petit)
-        fonds = [cv2.resize(_fond(c, taille), (w, h), interpolation=cv2.INTER_CUBIC).astype(np.float32) for c in canaux_petits]
-        canaux = cv2.split(bgr.astype(np.float32))
-        norm = [np.clip(c / np.maximum(f, 40.0) / 0.93, 0, 1) ** 1.5 for c, f in zip(canaux, fonds)]
-        b, g, r = [n * 255.0 for n in norm]
-        y = 0.114 * b + 0.587 * g + 0.299 * r                  # couleurs plus vives (bandeaux bleus, stylo)
-        b, g, r = [np.clip(y + 1.35 * (c - y), 0, 255) for c in (b, g, r)]
-        sortie = np.clip(cv2.merge([b, g, r]), 0, 255).astype(np.uint8)
+        lut = (np.clip(x / 0.93, 0, 1) ** 1.5 * 255).astype(np.uint8)      # le papier devient blanc, l'encre plus dense
+        canaux = []
+        for c_petit, c in zip(cv2.split(petit), cv2.split(bgr)):
+            fond = np.maximum(cv2.resize(_fond(c_petit, taille), (w, h), interpolation=cv2.INTER_CUBIC), 40)
+            canaux.append(cv2.LUT(cv2.divide(c, fond, scale=255), lut))
+            del fond
+        sortie = cv2.merge(canaux)
+        del canaux
+        gris = cv2.cvtColor(cv2.cvtColor(sortie, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+        sortie = cv2.addWeighted(sortie, 1.35, gris, -0.35, 0)             # couleurs plus vives (bandeaux bleus, stylo)
+        del gris
     flou = cv2.GaussianBlur(sortie, (0, 0), 1.2)               # netteté : léger masque flou
     return cv2.addWeighted(sortie, 1.8, flou, -0.8, 0)
 
