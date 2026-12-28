@@ -215,6 +215,18 @@ CREATE TABLE IF NOT EXISTS salaires (
     UNIQUE(chauffeur_id, mois)
 );
 
+-- --- Gestion : primes (prime de partage de la valeur, prime exceptionnelle...) saisies à la main, par chauffeur et par mois ---
+CREATE TABLE IF NOT EXISTS primes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chauffeur_id INTEGER NOT NULL,
+    chauffeur_nom TEXT,
+    mois TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'ppv',
+    montant REAL NOT NULL,
+    note TEXT,
+    cree_le TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
 -- --- Gestion : suivi de la DSN (déclaration sociale nominative) de chaque mois ---
 CREATE TABLE IF NOT EXISTS dsn_mensuelles (
     mois TEXT PRIMARY KEY,
