@@ -2135,6 +2135,60 @@ def enregistrer_salaire():
     return jsonify({'ok': True})
 
 
+TYPES_PRIME = ('ppv', 'exceptionnelle', 'autre')
+
+
+@app.route('/api/gestion/primes', methods=['GET'])
+@authentification_requise(['moderateur', 'comptable'])
+def liste_primes():
+    """Primes (PPV, primes exceptionnelles...) d'un mois (YYYY-MM)."""
+    mois = request.args.get('mois')
+    if not mois or len(mois) != 7:
+        return jsonify({'erreur': 'Le paramètre mois (YYYY-MM) est requis'}), 400
+    conn = get_connection()
+    lignes = [dict(l) for l in conn.execute('SELECT id, chauffeur_id, chauffeur_nom, mois, type, montant, note FROM primes WHERE mois = ? ORDER BY chauffeur_nom, id', (mois,)).fetchall()]
+    conn.close()
+    return jsonify({'mois': mois, 'primes': lignes, 'total': round(sum(l['montant'] for l in lignes), 2)})
+
+
+@app.route('/api/gestion/primes', methods=['POST'])
+@authentification_requise(['moderateur'])
+def ajouter_prime():
+    d = request.get_json(force=True) or {}
+    mois, chauffeur_id, type_prime = d.get('mois'), d.get('chauffeur_id'), d.get('type') or 'ppv'
+    if not mois or len(mois) != 7 or not chauffeur_id:
+        return jsonify({'erreur': 'mois et chauffeur_id sont requis'}), 400
+    if type_prime not in TYPES_PRIME:
+        return jsonify({'erreur': 'Type de prime invalide'}), 400
+    try:
+        montant = round(float(d.get('montant')), 2)
+        if montant <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify({'erreur': 'Montant invalide'}), 400
+    conn = get_connection()
+    chauffeur = conn.execute('SELECT nom_complet FROM chauffeurs WHERE id = ?', (chauffeur_id,)).fetchone()
+    if not chauffeur:
+        conn.close()
+        return jsonify({'erreur': 'Chauffeur introuvable'}), 404
+    c = conn.execute('INSERT INTO primes (chauffeur_id, chauffeur_nom, mois, type, montant, note) VALUES (?, ?, ?, ?, ?, ?)',
+                     (chauffeur_id, chauffeur['nom_complet'], mois, type_prime, montant, (d.get('note') or '').strip() or None))
+    conn.commit()
+    nouvel_id = c.lastrowid
+    conn.close()
+    return jsonify({'id': nouvel_id}), 201
+
+
+@app.route('/api/gestion/primes/<int:prime_id>', methods=['DELETE'])
+@authentification_requise(['moderateur'])
+def supprimer_prime(prime_id):
+    conn = get_connection()
+    conn.execute('DELETE FROM primes WHERE id = ?', (prime_id,))
+    conn.commit()
+    conn.close()
+    return '', 204
+
+
 @app.route('/api/gestion/dsn', methods=['PUT'])
 @authentification_requise(['moderateur'])
 def enregistrer_dsn():
@@ -2345,8 +2399,14 @@ def compte_de_resultat():
     for l in conn.execute('SELECT * FROM dsn_mensuelles WHERE mois LIKE ? AND montant IS NOT NULL', (f'{prefixe}%',)).fetchall():
         ajouter(cotisations, l['mois'] + '-01', l['montant'], 0)
 
+    # Primes (PPV, primes exceptionnelles) saisies à la main : pas de TVA
+    primes = vide()
+    for l in conn.execute('SELECT mois, montant FROM primes WHERE mois LIKE ?', (f'{prefixe}%',)).fetchall():
+        ajouter(primes, l['mois'] + '-01', l['montant'], 0)
+
     charges = {
         'Salaires nets des chauffeurs (indemnités incluses)': salaires_nets,
+        'Primes (PPV, primes exceptionnelles)': primes,
         'Cotisations sociales et prélèvements (DSN)': cotisations,
         'Carburant (pleins enregistrés)': carburant,
         'Achats professionnels des chauffeurs': achats,
