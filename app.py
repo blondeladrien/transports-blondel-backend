@@ -1,10 +1,14 @@
 import os
+import re
+import hashlib
+import secrets
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from flask import Flask, request, jsonify, g, send_file
 from werkzeug.security import generate_password_hash, check_password_hash
 from database import get_connection, init_db, seed_admin, DB_PATH
 import sauvegardes
+import courriel
 from auth import generer_token, authentification_requise, verifier_token, serializer
 
 FUSEAU_FR = ZoneInfo('Europe/Paris')
@@ -86,6 +90,111 @@ def limiter_acces_comptable():
     if request.method == 'GET' and (request.path.startswith('/api/gestion/') or request.path in ROUTES_LECTURE_COMPTABLE):
         return None
     return jsonify({'erreur': "Accès en lecture seule : cette action n'est pas autorisée pour le comptable"}), 403
+
+
+# ------------------------------------------------------------
+# Mot de passe oublié (modérateur) : lien à usage unique envoyé par e-mail
+# ------------------------------------------------------------
+SITE_URL = os.environ.get('SITE_URL', 'https://transports-blondel-app.onrender.com').rstrip('/')
+DUREE_JETON_REINIT_MIN = 30
+MAX_DEMANDES_REINIT_PAR_HEURE = 3
+
+
+def _empreinte_jeton(jeton):
+    return hashlib.sha256(jeton.encode('utf-8')).hexdigest()
+
+
+@app.route('/api/auth/mot-de-passe-oublie', methods=['POST'])
+def mot_de_passe_oublie():
+    """Répond toujours la même chose (qu'un compte existe ou non) pour ne rien révéler sur les comptes."""
+    reponse = jsonify({'ok': True, 'message': "Si un compte modérateur correspond et qu'une adresse e-mail est enregistrée, un lien de réinitialisation vient d'être envoyé."})
+    saisie = ((request.get_json(force=True, silent=True) or {}).get('identifiant') or '').strip().lower()
+    if not saisie:
+        return reponse
+    conn = get_connection()
+    try:
+        compte = conn.execute(
+            "SELECT id, identifiant, email FROM utilisateurs WHERE role = 'moderateur' AND actif = 1 AND email IS NOT NULL AND email != '' "
+            "AND (LOWER(identifiant) = ? OR LOWER(email) = ?) LIMIT 1", (saisie, saisie)).fetchone()
+        if not compte:
+            return reponse
+        recentes = conn.execute("SELECT COUNT(*) FROM reinitialisations_mdp WHERE utilisateur_id = ? AND cree_le > datetime('now', '-1 hour')",
+                                (compte['id'],)).fetchone()[0]
+        if recentes >= MAX_DEMANDES_REINIT_PAR_HEURE:
+            return reponse
+        jeton = secrets.token_urlsafe(32)
+        expire = (datetime.utcnow() + timedelta(minutes=DUREE_JETON_REINIT_MIN)).strftime('%Y-%m-%d %H:%M:%S')
+        conn.execute('INSERT INTO reinitialisations_mdp (utilisateur_id, jeton_hash, expire_le) VALUES (?, ?, ?)',
+                     (compte['id'], _empreinte_jeton(jeton), expire))
+        conn.commit()
+        lien = f'{SITE_URL}/reinitialiser.html?jeton={jeton}'
+        courriel.envoyer_courriel(
+            compte['email'], 'Transports A.Blondel — réinitialisation de votre mot de passe',
+            f"Bonjour,\n\nUne réinitialisation du mot de passe de votre compte modérateur (identifiant : {compte['identifiant']}) a été demandée.\n\n"
+            f"Pour choisir un nouveau mot de passe, ouvrez ce lien (valable {DUREE_JETON_REINIT_MIN} minutes, utilisable une seule fois) :\n{lien}\n\n"
+            "Si vous n'êtes pas à l'origine de cette demande, ignorez simplement ce message : votre mot de passe actuel reste valable.\n")
+    finally:
+        conn.close()
+    return reponse
+
+
+@app.route('/api/auth/reinitialiser-mot-de-passe', methods=['POST'])
+def reinitialiser_mot_de_passe_par_jeton():
+    donnees = request.get_json(force=True, silent=True) or {}
+    jeton, nouveau = (donnees.get('jeton') or '').strip(), donnees.get('mot_de_passe') or ''
+    if len(nouveau) < 8:
+        return jsonify({'erreur': 'Le mot de passe doit contenir au moins 8 caractères.'}), 400
+    conn = get_connection()
+    ligne = conn.execute("SELECT id, utilisateur_id FROM reinitialisations_mdp WHERE jeton_hash = ? AND utilise = 0 AND expire_le > datetime('now')",
+                         (_empreinte_jeton(jeton),)).fetchone() if jeton else None
+    if not ligne:
+        conn.close()
+        return jsonify({'erreur': 'Ce lien est invalide ou a expiré. Refaites une demande de réinitialisation.'}), 400
+    conn.execute('UPDATE utilisateurs SET mot_de_passe_hash = ? WHERE id = ?', (generate_password_hash(nouveau), ligne['utilisateur_id']))
+    conn.execute('DELETE FROM reinitialisations_mdp WHERE utilisateur_id = ?', (ligne['utilisateur_id'],))   # tous les liens en attente sont annulés
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/moi', methods=['GET'])
+@authentification_requise(['moderateur'])
+def mon_compte():
+    conn = get_connection()
+    u = conn.execute('SELECT identifiant, email FROM utilisateurs WHERE id = ?', (g.user['utilisateur_id'],)).fetchone()
+    conn.close()
+    return jsonify({'identifiant': u['identifiant'], 'email': u['email'], 'courriel_configure': courriel.courriel_configure()})
+
+
+@app.route('/api/moi/email', methods=['PUT'])
+@authentification_requise(['moderateur'])
+def modifier_mon_email():
+    email = ((request.get_json(force=True, silent=True) or {}).get('email') or '').strip()
+    if email and not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', email):
+        return jsonify({'erreur': "Cette adresse e-mail n'est pas valide."}), 400
+    conn = get_connection()
+    conn.execute('UPDATE utilisateurs SET email = ? WHERE id = ?', (email or None, g.user['utilisateur_id']))
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/moi/mot-de-passe', methods=['PUT'])
+@authentification_requise(['moderateur'])
+def changer_mon_mot_de_passe():
+    donnees = request.get_json(force=True, silent=True) or {}
+    ancien, nouveau = donnees.get('ancien') or '', donnees.get('nouveau') or ''
+    if len(nouveau) < 8:
+        return jsonify({'erreur': 'Le nouveau mot de passe doit contenir au moins 8 caractères.'}), 400
+    conn = get_connection()
+    u = conn.execute('SELECT mot_de_passe_hash FROM utilisateurs WHERE id = ?', (g.user['utilisateur_id'],)).fetchone()
+    if not u or not check_password_hash(u['mot_de_passe_hash'], ancien):
+        conn.close()
+        return jsonify({'erreur': 'Le mot de passe actuel est incorrect.'}), 400
+    conn.execute('UPDATE utilisateurs SET mot_de_passe_hash = ? WHERE id = ?', (generate_password_hash(nouveau), g.user['utilisateur_id']))
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
 
 
 @app.route('/api/auth/login-comptable', methods=['POST'])
