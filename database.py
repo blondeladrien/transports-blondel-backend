@@ -30,6 +30,7 @@ def init_db():
     _migrer_dsn_montant(conn)
     _migrer_achats_tva(conn)
     _migrer_plein_paiement(conn)
+    _migrer_email_utilisateur(conn)
     conn.close()
 
 
@@ -124,6 +125,14 @@ def seed_admin(identifiant=None, mot_de_passe=None):
         conn.commit()
         print(f"Compte modérateur initial créé : {identifiant} / {mot_de_passe}")
     conn.close()
+
+
+def _migrer_email_utilisateur(conn):
+    """Ajoute l'adresse e-mail des comptes (utilisée pour la réinitialisation du mot de passe du modérateur)."""
+    colonnes = {row['name'] for row in conn.execute("PRAGMA table_info(utilisateurs)").fetchall()}
+    if 'email' not in colonnes:
+        conn.execute('ALTER TABLE utilisateurs ADD COLUMN email TEXT')
+        conn.commit()
 
 
 def _migrer_plein_paiement(conn):
