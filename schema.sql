@@ -14,6 +14,16 @@ CREATE TABLE IF NOT EXISTS utilisateurs (
     cree_le TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- --- Réinitialisation du mot de passe par e-mail : jetons à usage unique (seule l'empreinte du jeton est conservée) ---
+CREATE TABLE IF NOT EXISTS reinitialisations_mdp (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    utilisateur_id INTEGER NOT NULL,
+    jeton_hash TEXT NOT NULL,
+    expire_le TEXT NOT NULL,
+    utilise INTEGER NOT NULL DEFAULT 0,
+    cree_le TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- --- Chauffeurs (fiche complète, liée à un compte utilisateur) ---
 CREATE TABLE IF NOT EXISTS chauffeurs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
