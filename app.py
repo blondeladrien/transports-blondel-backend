@@ -197,6 +197,111 @@ def changer_mon_mot_de_passe():
     return jsonify({'ok': True})
 
 
+# ------------------------------------------------------------
+# Coffre-fort des mots de passe (modérateur uniquement, hors de /api/gestion donc fermé au comptable).
+# Le serveur ne reçoit et ne stocke que du texte CHIFFRÉ dans le navigateur : sans la phrase secrète, personne
+# (ni le serveur, ni une sauvegarde de la base, ni moi) ne peut relire un mot de passe.
+# ------------------------------------------------------------
+TAILLE_MAX_ENTREE_COFFRE = 20000
+
+
+def _texte_coffre(valeur):
+    if not isinstance(valeur, str) or not valeur or len(valeur) > TAILLE_MAX_ENTREE_COFFRE:
+        return None
+    return valeur
+
+
+@app.route('/api/coffre', methods=['GET'])
+@authentification_requise(['moderateur'])
+def lire_coffre():
+    conn = get_connection()
+    meta = conn.execute('SELECT sel, verification, iterations FROM coffre_meta WHERE id = 1').fetchone()
+    entrees = [dict(l) for l in conn.execute('SELECT id, contenu FROM coffre_entrees ORDER BY id').fetchall()]
+    conn.close()
+    return jsonify({'meta': dict(meta) if meta else None, 'entrees': entrees})
+
+
+@app.route('/api/coffre/meta', methods=['PUT'])
+@authentification_requise(['moderateur'])
+def creer_meta_coffre():
+    """Création initiale (sel + témoin chiffré). Un coffre déjà créé ne peut être remplacé que via /api/coffre/remplacer."""
+    d = request.get_json(force=True, silent=True) or {}
+    sel, verification, iterations = _texte_coffre(d.get('sel')), _texte_coffre(d.get('verification')), d.get('iterations')
+    if not sel or not verification or not isinstance(iterations, int) or not 100000 <= iterations <= 5000000:
+        return jsonify({'erreur': 'Données du coffre invalides'}), 400
+    conn = get_connection()
+    if conn.execute('SELECT 1 FROM coffre_meta WHERE id = 1').fetchone():
+        conn.close()
+        return jsonify({'erreur': 'Le coffre existe déjà'}), 409
+    conn.execute('INSERT INTO coffre_meta (id, sel, verification, iterations) VALUES (1, ?, ?, ?)', (sel, verification, iterations))
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True}), 201
+
+
+@app.route('/api/coffre/entrees', methods=['POST'])
+@authentification_requise(['moderateur'])
+def ajouter_entree_coffre():
+    contenu = _texte_coffre((request.get_json(force=True, silent=True) or {}).get('contenu'))
+    if not contenu:
+        return jsonify({'erreur': 'Contenu invalide'}), 400
+    conn = get_connection()
+    c = conn.execute('INSERT INTO coffre_entrees (contenu) VALUES (?)', (contenu,))
+    conn.commit()
+    nouvel_id = c.lastrowid
+    conn.close()
+    return jsonify({'id': nouvel_id}), 201
+
+
+@app.route('/api/coffre/entrees/<int:entree_id>', methods=['PUT'])
+@authentification_requise(['moderateur'])
+def modifier_entree_coffre(entree_id):
+    contenu = _texte_coffre((request.get_json(force=True, silent=True) or {}).get('contenu'))
+    if not contenu:
+        return jsonify({'erreur': 'Contenu invalide'}), 400
+    conn = get_connection()
+    conn.execute("UPDATE coffre_entrees SET contenu = ?, maj_le = datetime('now') WHERE id = ?", (contenu, entree_id))
+    conn.commit()
+    conn.close()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/coffre/entrees/<int:entree_id>', methods=['DELETE'])
+@authentification_requise(['moderateur'])
+def supprimer_entree_coffre(entree_id):
+    conn = get_connection()
+    conn.execute('DELETE FROM coffre_entrees WHERE id = ?', (entree_id,))
+    conn.commit()
+    conn.close()
+    return '', 204
+
+
+@app.route('/api/coffre/remplacer', methods=['PUT'])
+@authentification_requise(['moderateur'])
+def remplacer_coffre():
+    """Changement de phrase secrète : le navigateur renvoie tout re-chiffré avec la nouvelle (opération atomique)."""
+    d = request.get_json(force=True, silent=True) or {}
+    sel, verification, iterations, entrees = _texte_coffre(d.get('sel')), _texte_coffre(d.get('verification')), d.get('iterations'), d.get('entrees')
+    if not sel or not verification or not isinstance(iterations, int) or not isinstance(entrees, list) or not 100000 <= iterations <= 5000000:
+        return jsonify({'erreur': 'Données du coffre invalides'}), 400
+    contenus = [_texte_coffre(e.get('contenu')) if isinstance(e, dict) else None for e in entrees]
+    ids = [e.get('id') if isinstance(e, dict) else None for e in entrees]
+    if any(c is None for c in contenus) or any(not isinstance(i, int) for i in ids):
+        return jsonify({'erreur': 'Entrées invalides'}), 400
+    conn = get_connection()
+    try:
+        existants = {l['id'] for l in conn.execute('SELECT id FROM coffre_entrees').fetchall()}
+        if set(ids) != existants:       # on refuse de perdre une entrée si le navigateur n'avait pas la liste complète
+            return jsonify({'erreur': "La liste a changé entre-temps : rechargez la page et recommencez."}), 409
+        conn.execute('UPDATE coffre_meta SET sel = ?, verification = ?, iterations = ? WHERE id = 1', (sel, verification, iterations))
+        for i, c in zip(ids, contenus):
+            conn.execute("UPDATE coffre_entrees SET contenu = ?, maj_le = datetime('now') WHERE id = ?", (c, i))
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({'ok': True})
+
+
 @app.route('/api/auth/login-comptable', methods=['POST'])
 def login_comptable():
     donnees = request.get_json(force=True) or {}
