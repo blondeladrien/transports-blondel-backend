@@ -14,6 +14,19 @@ CREATE TABLE IF NOT EXISTS utilisateurs (
     cree_le TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- --- Coffre-fort des mots de passe du modérateur : tout est chiffré DANS LE NAVIGATEUR avec une phrase secrète que le serveur ne connaît jamais ---
+CREATE TABLE IF NOT EXISTS coffre_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    sel TEXT NOT NULL,
+    verification TEXT NOT NULL,
+    iterations INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS coffre_entrees (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contenu TEXT NOT NULL,
+    maj_le TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- --- Réinitialisation du mot de passe par e-mail : jetons à usage unique (seule l'empreinte du jeton est conservée) ---
 CREATE TABLE IF NOT EXISTS reinitialisations_mdp (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
