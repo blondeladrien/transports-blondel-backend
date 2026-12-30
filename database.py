@@ -31,6 +31,7 @@ def init_db():
     _migrer_achats_tva(conn)
     _migrer_plein_paiement(conn)
     _migrer_email_utilisateur(conn)
+    _migrer_tracteur_actif(conn)
     conn.close()
 
 
@@ -132,6 +133,14 @@ def _migrer_email_utilisateur(conn):
     colonnes = {row['name'] for row in conn.execute("PRAGMA table_info(utilisateurs)").fetchall()}
     if 'email' not in colonnes:
         conn.execute('ALTER TABLE utilisateurs ADD COLUMN email TEXT')
+        conn.commit()
+
+
+def _migrer_tracteur_actif(conn):
+    """Un tracteur peut être mis « inactif » (vendu, à l'arrêt...) sans être supprimé : il garde tout son historique (TICPE, pleins...)."""
+    colonnes = {row['name'] for row in conn.execute("PRAGMA table_info(tracteurs)").fetchall()}
+    if colonnes and 'actif' not in colonnes:
+        conn.execute('ALTER TABLE tracteurs ADD COLUMN actif INTEGER NOT NULL DEFAULT 1')
         conn.commit()
 
 
