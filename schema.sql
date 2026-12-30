@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS tracteurs (
     date_extincteur TEXT,
     date_chronotachygraphe TEXT,
     date_tachylimiteur TEXT,
+    actif INTEGER NOT NULL DEFAULT 1,
     cree_le TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
