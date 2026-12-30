@@ -1719,15 +1719,23 @@ def modifier_tracteur(tracteur_id):
     donnees = request.get_json(force=True) or {}
     champs_autorises = [
         'modele', 'kilometrage', 'date_controle_technique', 'date_rdv_controle_technique',
-        'date_assurance', 'date_extincteur', 'date_chronotachygraphe', 'date_tachylimiteur'
+        'date_assurance', 'date_extincteur', 'date_chronotachygraphe', 'date_tachylimiteur', 'actif'
     ]
     a_modifier = {k: v for k, v in donnees.items() if k in champs_autorises}
     if not a_modifier:
         return jsonify({'erreur': 'Aucun champ valide à modifier'}), 400
+    if 'actif' in a_modifier:
+        if a_modifier['actif'] not in (0, 1, True, False):
+            return jsonify({'erreur': 'actif doit valoir 0 ou 1'}), 400
+        a_modifier['actif'] = 1 if a_modifier['actif'] else 0
 
     conn = get_connection()
     assignations = ', '.join(f'{champ} = ?' for champ in a_modifier)
     conn.execute(f'UPDATE tracteurs SET {assignations} WHERE id = ?', (*a_modifier.values(), tracteur_id))
+    if a_modifier.get('actif') == 0:
+        # Un tracteur inactif n'a plus de chauffeur attitré (ni du jour) ; tout son historique reste conservé.
+        conn.execute('UPDATE chauffeurs SET tracteur_id = NULL WHERE tracteur_id = ?', (tracteur_id,))
+        conn.execute('UPDATE chauffeurs SET tracteur_attitre_id = NULL WHERE tracteur_attitre_id = ?', (tracteur_id,))
     conn.commit()
     conn.close()
     return jsonify({'ok': True})
