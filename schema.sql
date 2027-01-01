@@ -14,6 +14,22 @@ CREATE TABLE IF NOT EXISTS utilisateurs (
     cree_le TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- --- Messagerie générale (tous les chauffeurs + le modérateur) ---
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    utilisateur_id INTEGER NOT NULL,
+    auteur_nom TEXT NOT NULL,
+    auteur_role TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'texte',     -- 'texte' | 'position' | 'trajet'
+    texte TEXT,
+    latitude REAL,
+    longitude REAL,
+    depart TEXT,
+    arrivee TEXT,
+    cree_le TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_messages_cree ON messages(id);
+
 -- --- Carnet de mots de passe du modérateur (contenu chiffré sur le serveur, jamais stocké en clair) ---
 CREATE TABLE IF NOT EXISTS coffre_entrees (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
