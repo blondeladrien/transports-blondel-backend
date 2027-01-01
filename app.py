@@ -180,7 +180,7 @@ def modifier_mon_email():
 
 
 @app.route('/api/moi/mot-de-passe', methods=['PUT'])
-@authentification_requise(['moderateur'])
+@authentification_requise(['moderateur', 'chauffeur'])
 def changer_mon_mot_de_passe():
     donnees = request.get_json(force=True, silent=True) or {}
     ancien, nouveau = donnees.get('ancien') or '', donnees.get('nouveau') or ''
