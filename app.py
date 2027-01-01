@@ -275,6 +275,119 @@ def supprimer_entree_carnet(entree_id):
     return '', 204
 
 
+# ------------------------------------------------------------
+# Messagerie générale : un seul salon pour tous les chauffeurs (le modérateur peut aussi y écrire et modérer).
+# Types : texte, position (coordonnées GPS partagées), trajet (départ → arrivée, ouvert dans Google Maps).
+# Le comptable n'y a pas accès.
+# ------------------------------------------------------------
+MESSAGES_AFFICHES = 150
+
+
+def _nom_auteur_message():
+    if g.user['role'] == 'moderateur':
+        return 'Modérateur'
+    conn = get_connection()
+    c = conn.execute('SELECT nom_complet FROM chauffeurs WHERE utilisateur_id = ?', (g.user['utilisateur_id'],)).fetchone()
+    conn.close()
+    return c['nom_complet'] if c else None
+
+
+def _message_public(l):
+    return {
+        'id': l['id'], 'auteur': l['auteur_nom'], 'role': l['auteur_role'], 'type': l['type'],
+        'texte': l['texte'], 'latitude': l['latitude'], 'longitude': l['longitude'],
+        'depart': l['depart'], 'arrivee': l['arrivee'], 'cree_le': l['cree_le'],
+        'moi': l['utilisateur_id'] == g.user['utilisateur_id'] and l['auteur_role'] == g.user['role'],
+    }
+
+
+@app.route('/api/messages', methods=['GET'])
+@authentification_requise(['chauffeur', 'moderateur'])
+def liste_messages():
+    conn = get_connection()
+    lignes = conn.execute('SELECT * FROM messages ORDER BY id DESC LIMIT ?', (MESSAGES_AFFICHES,)).fetchall()
+    conn.close()
+    return jsonify([_message_public(l) for l in reversed(lignes)])
+
+
+@app.route('/api/messages/non-lus', methods=['GET'])
+@authentification_requise(['chauffeur', 'moderateur'])
+def messages_non_lus():
+    """Nombre de messages d'autres personnes postés après le message n° 'apres' (pastille de l'accueil)."""
+    try:
+        apres = int(request.args.get('apres', 0))
+    except ValueError:
+        apres = 0
+    conn = get_connection()
+    n = conn.execute(
+        'SELECT COUNT(*) AS n FROM messages WHERE id > ? AND NOT (utilisateur_id = ? AND auteur_role = ?)',
+        (apres, g.user['utilisateur_id'], g.user['role'])).fetchone()['n']
+    dernier = conn.execute('SELECT COALESCE(MAX(id), 0) AS m FROM messages').fetchone()['m']
+    conn.close()
+    return jsonify({'nombre': n, 'dernier_id': dernier})
+
+
+@app.route('/api/messages', methods=['POST'])
+@authentification_requise(['chauffeur', 'moderateur'])
+def envoyer_message():
+    d = request.get_json(force=True, silent=True) or {}
+    type_msg = d.get('type') or 'texte'
+    texte = str(d.get('texte') or '').strip()[:1000]
+    lat = lng = depart = arrivee = None
+    if type_msg == 'texte':
+        if not texte:
+            return jsonify({'erreur': 'Message vide'}), 400
+    elif type_msg == 'position':
+        try:
+            lat, lng = float(d.get('latitude')), float(d.get('longitude'))
+        except (TypeError, ValueError):
+            return jsonify({'erreur': 'Position invalide'}), 400
+        if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+            return jsonify({'erreur': 'Position invalide'}), 400
+    elif type_msg == 'trajet':
+        depart = str(d.get('depart') or '').strip()[:200]
+        arrivee = str(d.get('arrivee') or '').strip()[:200]
+        if not depart or not arrivee:
+            return jsonify({'erreur': 'Départ et arrivée requis'}), 400
+    else:
+        return jsonify({'erreur': 'Type de message inconnu'}), 400
+    nom = _nom_auteur_message()
+    if not nom:
+        return jsonify({'erreur': 'Fiche chauffeur introuvable'}), 404
+    conn = get_connection()
+    recents = conn.execute(
+        "SELECT COUNT(*) AS n FROM messages WHERE utilisateur_id = ? AND auteur_role = ? AND cree_le >= datetime('now', '-1 minute')",
+        (g.user['utilisateur_id'], g.user['role'])).fetchone()['n']
+    if recents >= 20:
+        conn.close()
+        return jsonify({'erreur': 'Trop de messages, patientez une minute'}), 429
+    c = conn.execute(
+        'INSERT INTO messages (utilisateur_id, auteur_nom, auteur_role, type, texte, latitude, longitude, depart, arrivee) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        (g.user['utilisateur_id'], nom, g.user['role'], type_msg, texte or None, lat, lng, depart, arrivee))
+    conn.commit()
+    nouvel_id = c.lastrowid
+    conn.close()
+    return jsonify({'id': nouvel_id}), 201
+
+
+@app.route('/api/messages/<int:message_id>', methods=['DELETE'])
+@authentification_requise(['chauffeur', 'moderateur'])
+def supprimer_message(message_id):
+    """Chacun peut supprimer ses propres messages ; le modérateur peut supprimer n'importe lequel."""
+    conn = get_connection()
+    m = conn.execute('SELECT utilisateur_id, auteur_role FROM messages WHERE id = ?', (message_id,)).fetchone()
+    if not m:
+        conn.close()
+        return '', 204
+    if g.user['role'] != 'moderateur' and not (m['utilisateur_id'] == g.user['utilisateur_id'] and m['auteur_role'] == g.user['role']):
+        conn.close()
+        return jsonify({'erreur': 'Vous ne pouvez supprimer que vos propres messages'}), 403
+    conn.execute('DELETE FROM messages WHERE id = ?', (message_id,))
+    conn.commit()
+    conn.close()
+    return '', 204
+
+
 @app.route('/api/auth/login-comptable', methods=['POST'])
 def login_comptable():
     donnees = request.get_json(force=True) or {}
